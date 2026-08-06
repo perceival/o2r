@@ -135,8 +135,9 @@ class O2DeviceManager:
   def __init__(self):
     self.pipe_down = []
     self.devices = {}
-    self.scanner = BleakScanner()
-    self.scanner.register_detection_callback(self.on_detection)
+    # bleak >=0.22 removed register_detection_callback(); the callback is now
+    # passed to the constructor. (Deprecated in 0.20, removed in 0.22.)
+    self.scanner = BleakScanner(detection_callback=self.on_detection)
 
   async def start_discovery(self):
     await self.scanner.start()
@@ -147,7 +148,9 @@ class O2DeviceManager:
   def on_detection(self, device, advertisement_data):
     if device.address not in self.devices:
       name = device.name or device.address
-      uuids = device.metadata["uuids"] if "uuids" in device.metadata else None
+      # BLEDevice.metadata was removed in modern bleak too - service UUIDs now
+      # arrive on the advertisement data instead of the device object.
+      uuids = getattr(advertisement_data, "service_uuids", None) or None
       if self.verbose > 4 and device.address not in self.pipe_down:
         print(f"Considering {device.address} {name} {uuids}")
         self.pipe_down.append(device.address)
