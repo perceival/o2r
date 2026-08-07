@@ -46,7 +46,9 @@ class O2BTDevice(BleakClient):
     if self.disconnect_pending or not self.is_connected:
       return
 
-    services = await self.get_services()
+    # BleakClient.get_services() was removed; services are resolved during
+    # connect() and exposed as a property.
+    services = self.services
 
     if self.manager.verbose > 1:
       print(f"[{self.name}] Resolved services")
@@ -104,7 +106,11 @@ class O2BTDevice(BleakClient):
     if self.is_connected:
       return
 
-    if await super().connect():
+    # BleakClient.connect() returned True on success in older bleak; modern
+    # versions return None and raise on failure. Testing the return value made
+    # every successful connection look like a failure - check the state instead.
+    await super().connect()
+    if self.is_connected:
       print(f"[{self.name}] Connected")
       asyncio.ensure_future(self._go_get_services())
     else:
@@ -176,9 +182,16 @@ class O2DeviceManager:
       dev = O2BTDevice(address_or_ble_device=device, timeout=10.0, disconnected_callback=O2BTDevice.on_disconnect)
       dev.mac_address = device.address
       dev.manager = self
-      dev.name = name
+      # BleakClient.name became a READ-ONLY property in modern bleak, so the
+      # original assignment raises AttributeError. Keep our own attribute; the
+      # inherited self.name still resolves to the advertised name for logging.
+      dev.o2_name = name
       dev.notified = False
-      dev.rssi = device.rssi if device.rssi is not None else -999
+      # BLEDevice.rssi was removed too - RSSI now arrives on the advertisement.
+      _rssi = getattr(advertisement_data, "rssi", None)
+      if _rssi is None:
+        _rssi = getattr(device, "rssi", None)
+      dev.rssi = _rssi if _rssi is not None else -999
       dev.write = None
       dev.disconnect_pending = False
       dev.pkt = None
@@ -190,17 +203,17 @@ class O2DeviceManager:
       dev = self.devices[device.address]
 
     if device.name is not None and dev.name == device.address:
-      dev.name = device.name
+      dev.o2_name = device.name   # BleakClient.name is read-only in modern bleak
 
-    if device.rssi is not None:
-      dev.rssi = device.rssi
+    if getattr(advertisement_data, 'rssi', -999) is not None:
+      dev.rssi = getattr(advertisement_data, 'rssi', -999)
 
-    if not dev.disconnect_pending and dev.is_connected and not dev.notified and "uuids" in device.metadata:
+    if not dev.disconnect_pending and dev.is_connected and not dev.notified and getattr(advertisement_data, "service_uuids", None) is not None:
       print(f"[{device.address}] Discovered: {dev.name}")
 
       if self.verbose > 1:
-        if len(device.metadata["uuids"]) > 0:
-          print(f"UUIDs: {' '.join(device.metadata['uuids'])}")
+        if len(advertisement_data.service_uuids) > 0:
+          print(f"UUIDs: {' '.join(advertisement_data.service_uuids)}")
         else:
           print(f"UUIDs: (none)")
 
